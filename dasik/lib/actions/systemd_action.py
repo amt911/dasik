@@ -54,6 +54,31 @@ class SystemdAction(AbstractAction):
                 enabled.add(unit)
         return enabled
 
+    def _enabled_among(self, units: List[str]) -> set:
+        """Which of *units* systemd calls ``enabled`` — one ``is-enabled`` for all.
+
+        All a plan needs: the set math reads A only where it meets the declared
+        and the forced-off units. `actual()` lists every enabled unit on the
+        machine because `sync` captures them all, and that listing costs 0.85 s
+        against 0.006 s for this (torre, 2026-12-16). ``is-enabled`` prints one
+        line per unit named, in order, ``not-found`` included (systemd 262); a
+        reply with any other line count is not read positionally, and each unit
+        is asked on its own instead.
+        """
+        target = getattr(self.context, "target", None) if self.context else None
+        wanted = list(dict.fromkeys(units))
+        if target is None or not wanted:
+            return set()
+        result = Command.execute("systemctl", ["is-enabled", *wanted], target=target)
+        out = getattr(result, "stdout", b"") or b""
+        if isinstance(out, bytes):
+            out = out.decode("utf-8", errors="replace")
+        states = out.splitlines()
+        if len(states) != len(wanted):
+            return {unit for unit in wanted if self._unit_enabled(unit, target)}
+        return {unit for unit, state in zip(wanted, states)
+                if state.strip() == "enabled"}
+
     @staticmethod
     def _unit_enabled(unit: str, target) -> bool:
         result = Command.execute("systemctl", ["is-enabled", unit], target=target)
@@ -94,7 +119,7 @@ class SystemdAction(AbstractAction):
             self._SYSTEMD_DOMAIN,
             desired=self._d_on(),
             managed=managed,
-            actual=self.actual(),
+            actual=self._enabled_among(self._d_on() + self._d_off()),
             op_install=Op.ENABLE,
             op_remove=Op.DISABLE,
             forced=self._d_off(),

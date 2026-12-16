@@ -662,7 +662,6 @@ class PackagesAction(AbstractAction):
 
         desired = list(self.desired)
         installed = self._installed_all()
-        explicit = self.actual()
         owned_not_declared = set(managed) - set(desired)
         # One query covering both directions, so a plan costs one `pacman -Sg`.
         groups = self._group_members(set(desired) | owned_not_declared)

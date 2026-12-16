@@ -16,6 +16,7 @@ from ..command_worker.command_worker import Command
 from ..exceptions.exceptions import ConfigValidationError
 from ..logging import run_logger
 from ..state.change import Change, Op
+from .pacman_owner import pacman_owners
 
 
 def _sha256(text: str) -> str:
@@ -228,21 +229,27 @@ class DropFilesAction(AbstractAction):
             if reasons:
                 changes.append(Change(_FILES_DOMAIN, Op.MODIFY, p,
                                       reason=", ".join(reasons)))
-        self._warn_shadowed([c.item for c in changes if c.op is not Op.DELETE])
-        return [self._explain_package_file(c) for c in changes]
+        # One `pacman -Qo` answers for every changed path: the shadow warning
+        # of each write and the keep-it note of each delete.
+        owners = self._pacman_owners([c.item for c in changes])
+        self._warn_shadowed([c.item for c in changes if c.op is not Op.DELETE],
+                            owners)
+        return [self._explain_package_file(c, owners) for c in changes]
 
-    def _explain_package_file(self, change: Change) -> Change:
+    def _explain_package_file(self, change: Change,
+                              owners: Dict[str, Optional[str]]) -> Change:
         """Say, in the plan itself, that a package file survives its removal."""
         if change.op is not Op.DELETE:
             return change
-        owner = self._pacman_owner(change.item)
+        owner = owners.get(change.item)
         if not owner:
             return change
         return Change(change.domain, change.op, change.item,
                       reason=f"{change.reason}; owned by {owner} — a package file "
                              "is left in place, not deleted")
 
-    def _warn_shadowed(self, paths: List[str]) -> None:
+    def _warn_shadowed(self, paths: List[str],
+                       owners: Dict[str, Optional[str]]) -> None:
         """Warn for each declared file that overrides one a package ships.
 
         Overriding is a legitimate thing to declare (the fingerprint PAM
@@ -252,7 +259,7 @@ class DropFilesAction(AbstractAction):
         say it, do not refuse it.
         """
         for path in paths:
-            owner = self._pacman_owner(path)
+            owner = owners.get(path)
             vendor = self._vendor_copy(path)
             if not owner and not vendor:
                 continue
@@ -264,20 +271,12 @@ class DropFilesAction(AbstractAction):
                        "for a deliberate override — check it after a big update.",
             )
 
-    def _pacman_owner(self, path: str) -> Optional[str]:
-        """`pacman -Qo <path>` package name, or None (unowned / probe failed)."""
-        try:
-            res = Command.execute("pacman", ["-Qo", path], target=self._target())
-        except Exception:      # nosec B110 - a failed probe just means "unknown"
-            return None
-        if getattr(res, "returncode", 1) != 0:
-            return None
-        out = getattr(res, "stdout", b"") or b""
-        if isinstance(out, bytes):
-            out = out.decode("utf-8", errors="replace")
-        # "<path> is owned by <pkg> <version>"
-        marker = " is owned by "
-        return out.split(marker)[1].split()[0] if marker in out else None
+    def _pacman_owners(self, paths: List[str]) -> Dict[str, Optional[str]]:
+        """``{path: package}`` for *paths*, in one `pacman -Qo` (see
+        :func:`pacman_owner.pacman_owners`): a name when a package owns the
+        path, ``""`` when one does under a name pacman printed unreadably,
+        None when nothing does or the probe failed."""
+        return pacman_owners(paths, self._target()) if paths else {}
 
     def _effective_env_lines(self) -> "Optional[List[str]]":
         """The settings in /etc/environment, or None when it cannot be read.
@@ -314,18 +313,6 @@ class DropFilesAction(AbstractAction):
 
     # -- discovery (sync from an empty seed) --------------------------- #
 
-    def _pkg_owned(self, canonical: str) -> bool:
-        """True if a pacman package owns <canonical> (a package default, not
-        local admin config). Best-effort: no pacman / not owned -> False, so a
-        genuinely local file is never dropped. The canonical path is passed
-        verbatim — Command.execute handles the chroot, and pacman sees the same
-        /etc/... path inside the target."""
-        try:
-            res = Command.execute("pacman", ["-Qo", canonical], target=self._target())
-            return getattr(res, "returncode", 1) == 0
-        except Exception:
-            return False
-
     def _discover_section(self, directory: str) -> "List[dict]":
         """User-created files in <directory>: {name, content} for every regular
         file that is not a symlink and not owned by a package. Symlinks and
@@ -337,11 +324,17 @@ class DropFilesAction(AbstractAction):
             names = sorted(os.listdir(base))
         except OSError:
             return out
-        for name in names:
+        regular = [name for name in names
+                   if not os.path.islink(os.path.join(base, name))
+                   and os.path.isfile(os.path.join(base, name))]
+        # A package-owned file is a package default, not local admin config.
+        # Best-effort: a probe that cannot answer reads as "not owned", so a
+        # genuinely local file is never dropped. One `pacman -Qo` for the
+        # whole directory; the canonical path is what pacman sees in the target.
+        owners = self._pacman_owners([f"{directory}/{name}" for name in regular])
+        for name in regular:
             abs_p = os.path.join(base, name)
-            if os.path.islink(abs_p) or not os.path.isfile(abs_p):
-                continue
-            if self._pkg_owned(f"{directory}/{name}"):
+            if owners.get(f"{directory}/{name}") is not None:
                 continue
             try:
                 with open(abs_p, "r") as f:
@@ -383,11 +376,12 @@ class DropFilesAction(AbstractAction):
                 out.append((f"{directory}/{name}", os.path.join(base, name)))
         out.extend((path, self._abs(path)) for path in _DISCOVERED_FILES)
 
+        regular = [(canonical, abs_p) for canonical, abs_p in out
+                   if not os.path.islink(abs_p) and os.path.isfile(abs_p)]
+        owners = self._pacman_owners([canonical for canonical, _ in regular])
         found: List[tuple] = []
-        for canonical, abs_p in out:
-            if os.path.islink(abs_p) or not os.path.isfile(abs_p):
-                continue
-            if self._pkg_owned(canonical):
+        for canonical, abs_p in regular:
+            if owners.get(canonical) is not None:
                 continue
             try:
                 with open(abs_p, "r") as f:
@@ -540,6 +534,7 @@ class DropFilesAction(AbstractAction):
         for canonical in writes:                    # additive first
             self._write_file(canonical, desired.get(canonical, ""), modes)
 
+        owners = self._pacman_owners(deletes)
         for canonical in deletes:
             # The declaration OVERRODE whatever the package ships; dropping it
             # undoes the override, and removing the path would go further than
@@ -547,7 +542,7 @@ class DropFilesAction(AbstractAction):
             # upgrade of that package silently puts it back. dasik refuses to
             # capture a package file (see import_state); it must not delete one
             # either. A probe that fails means "unknown", and unknown deletes.
-            owner = self._pacman_owner(canonical)
+            owner = owners.get(canonical)
             if owner:
                 run_logger.get().warning(
                     f"{canonical} is owned by the {owner} package",

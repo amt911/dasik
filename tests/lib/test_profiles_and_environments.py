@@ -65,7 +65,7 @@ def test_a_profile_snippet_dasik_never_wrote_is_left_alone(tmp_path):
 def test_sync_captures_a_local_profile_snippet(tmp_path):
     root = _with_file(tmp_path, _PATH, _SNIPPET["content"])
     action = _action(root, {})
-    action._pkg_owned = lambda _p: False          # nothing owns it: it is local
+    action._pacman_owners = lambda paths: dict.fromkeys(paths)  # nothing owns it: local
 
     assert _SNIPPET in action.import_state([])["profile_d"]
 

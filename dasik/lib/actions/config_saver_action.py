@@ -36,6 +36,7 @@ import re
 from typing import Any, Dict, List, Optional, Tuple
 
 from .abstract_action import AbstractAction
+from .pacman_owner import pacman_owners
 from .passwd import passwd_entries
 from ..command_worker.command_worker import Command
 from ..exceptions.exceptions import CommandExecutionError
@@ -241,12 +242,10 @@ class ConfigSaverAction(AbstractAction):
     def _installed(self) -> bool:
         return os.path.exists(self._p(_BIN))
 
-    def _pkg_owned(self, canonical: str) -> bool:
-        try:
-            res = Command.execute("pacman", ["-Qo", canonical], target=self._target())
-            return getattr(res, "returncode", 1) == 0
-        except Exception:      # nosec B110 - a failed probe just means "unknown"
-            return False
+    def _pacman_owners(self, paths: List[str]) -> Dict[str, Optional[str]]:
+        """``{path: package}`` in one `pacman -Qo` (see :func:`pacman_owners`);
+        a path is a package's when its value is not None."""
+        return pacman_owners(paths, self._target()) if paths else {}
 
     def _discover_configs(self) -> Dict[str, Any]:
         """The JSON configurations under /etc/config-saver/configs that no
@@ -258,13 +257,14 @@ class ConfigSaverAction(AbstractAction):
             names = sorted(os.listdir(base))
         except OSError:
             return out
-        for name in names:
-            if not name.endswith(".json"):
-                continue
+        files = [name for name in names
+                 if name.endswith(".json")
+                 and not os.path.islink(os.path.join(base, name))
+                 and os.path.isfile(os.path.join(base, name))]
+        owners = self._pacman_owners([f"{_CONFIG_DIR}/{name}" for name in files])
+        for name in files:
             full = os.path.join(base, name)
-            if os.path.islink(full) or not os.path.isfile(full):
-                continue
-            if self._pkg_owned(f"{_CONFIG_DIR}/{name}"):
+            if owners.get(f"{_CONFIG_DIR}/{name}") is not None:
                 continue
             try:
                 with open(full, "r", encoding="utf-8") as f:

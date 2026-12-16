@@ -56,7 +56,7 @@ def _applied(action, monkeypatch, writes=(), deletes=()):
     and a live target would otherwise write into the real /etc."""
     monkeypatch.setattr(DropFilesAction, "_write_file",
                         lambda self, canonical, content, modes: None)
-    monkeypatch.setattr(DropFilesAction, "_pacman_owner", lambda self, path: None)
+    monkeypatch.setattr(DropFilesAction, "_pacman_owners", lambda self, paths: dict.fromkeys(paths))
     monkeypatch.setattr("dasik.lib.actions.drop_files_action.os.path.exists",
                         lambda p: False)
     changes = [Change("files", Op.CREATE, p) for p in writes]

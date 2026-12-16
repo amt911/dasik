@@ -48,7 +48,8 @@ def _action(tmp_path, cfg=None):
 
 def _unowned(monkeypatch):
     """Nothing in /etc/apparmor.d belongs to a package (the default in tests)."""
-    monkeypatch.setattr(ApparmorAction, "_pacman_owner", lambda self, path: None)
+    monkeypatch.setattr(ApparmorAction, "_pacman_owners",
+                        lambda self, paths: dict.fromkeys(paths))
 
 
 def test_a_machine_without_apparmor_captures_nothing(tmp_path):
@@ -109,7 +110,8 @@ def test_local_profiles_are_captured(tmp_path, monkeypatch):
 def test_package_owned_profiles_are_not_captured(tmp_path, monkeypatch):
     """The profiles the apparmor package ships are already implied by the
     package; capturing them would drag hundreds of files into the config."""
-    monkeypatch.setattr(ApparmorAction, "_pacman_owner", lambda self, path: "apparmor")
+    monkeypatch.setattr(ApparmorAction, "_pacman_owners",
+                        lambda self, paths: dict.fromkeys(paths, "apparmor"))
     machine = _machine(tmp_path, params=f"root=LABEL=root rw {_LSM}",
                        profiles=[("usr.bin.pacman", "profile pacman {}\n")])
 
@@ -133,3 +135,22 @@ def test_it_plans_nothing(tmp_path):
 
 def test_it_owns_no_manifest_domain(tmp_path):
     assert _action(_machine(tmp_path)).managed_keys() == {}
+
+
+def test_the_profile_directory_costs_one_pacman_call(tmp_path, monkeypatch):
+    """Ownership of every profile is one `pacman -Qo`, not one per file."""
+    from .test_pacman_owner import FakePacman
+
+    fake = FakePacman(owners={"/etc/apparmor.d/usr.bin.pacman": "apparmor"})
+    monkeypatch.setattr("dasik.lib.actions.pacman_owner.Command.execute", fake)
+    machine = _machine(tmp_path, params=f"root=LABEL=root rw {_LSM}",
+                       profiles=[("usr.bin.pacman", "profile pacman {}\n"),
+                                 ("usr.bin.foo", "profile foo {}\n"),
+                                 ("usr.bin.bar", "profile bar {}\n")])
+
+    captured = _action(machine).import_state()["apparmor"]["extra_profiles"]
+
+    assert [p["name"] for p in captured] == ["usr.bin.bar", "usr.bin.foo"]
+    assert [args for _cmd, args in fake.calls if args[:1] == ["-Qo"]] == [
+        ["-Qo", "/etc/apparmor.d/usr.bin.bar", "/etc/apparmor.d/usr.bin.foo",
+         "/etc/apparmor.d/usr.bin.pacman"]]

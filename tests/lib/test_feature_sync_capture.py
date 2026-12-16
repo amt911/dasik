@@ -785,7 +785,8 @@ def _saver_machine(tmp_path):
 def _synced_saver(tmp_path, seed=None):
     from dasik.lib.actions.config_saver_action import ConfigSaverAction
 
-    with patch.object(ConfigSaverAction, "_pkg_owned", return_value=False), \
+    with patch.object(ConfigSaverAction, "_pacman_owners",
+                      lambda self, paths: dict.fromkeys(paths)), \
          patch.object(ConfigSaverAction, "_unit_enabled", return_value=False):
         return _synced(_saver_machine(tmp_path), seed=seed)
 

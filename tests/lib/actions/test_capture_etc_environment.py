@@ -34,7 +34,7 @@ def _write(tmp_path, text):
 def _action(tmp_path, config=None):
     (tmp_path / "etc").mkdir(parents=True, exist_ok=True)
     action = DropFilesAction(config or {}, ActionContext(target=Target(root=str(tmp_path))))
-    action._pacman_owner = lambda path: "pam" if path == "/etc/environment" else None
+    action._pacman_owners = lambda paths: {p: ("pam" if p == "/etc/environment" else None) for p in paths}
     return action
 
 

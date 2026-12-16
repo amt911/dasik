@@ -224,8 +224,8 @@ def test_sync_captures_the_configs_it_finds(tmp_path):
     (root / "etc/config-saver/configs").mkdir(parents=True)
     (root / "etc/config-saver/configs/dotfiles.json").write_text(json.dumps(_DOC))
 
-    with patch("dasik.lib.actions.config_saver_action.ConfigSaverAction._pkg_owned",
-               return_value=False):
+    with patch("dasik.lib.actions.config_saver_action.ConfigSaverAction._pacman_owners",
+               lambda self, paths: dict.fromkeys(paths)):
         captured = _captured(root)
 
     assert captured["configs"] == {"dotfiles": _DOC}
@@ -236,8 +236,8 @@ def test_sync_skips_the_configs_the_package_ships(tmp_path):
     (root / "etc/config-saver/configs").mkdir(parents=True)
     (root / "etc/config-saver/configs/default-config.json").write_text("{}")
 
-    with patch("dasik.lib.actions.config_saver_action.ConfigSaverAction._pkg_owned",
-               return_value=True):
+    with patch("dasik.lib.actions.config_saver_action.ConfigSaverAction._pacman_owners",
+               lambda self, paths: dict.fromkeys(paths, "config-saver")):
         assert _captured(root)["configs"] == {}
 
 
@@ -253,3 +253,28 @@ def test_sync_keeps_the_restore_declaration_as_intent(tmp_path):
     captured = _captured(root, _RESTORE)
 
     assert captured["restore"] == [{"user": "andres", "archive": _ARCHIVE}]
+
+
+def test_sync_asks_pacman_once_for_every_config(tmp_path):
+    """Package ownership of the whole configs directory is one `pacman -Qo`."""
+    from .test_pacman_owner import FakePacman
+
+    root = _machine(tmp_path)
+    configs = root / "etc/config-saver/configs"
+    configs.mkdir(parents=True)
+    for name in ("dotfiles", "default-config", "games"):
+        (configs / f"{name}.json").write_text(json.dumps(_DOC))
+    fake = FakePacman(owners={"/etc/config-saver/configs/default-config.json":
+                              "config-saver"})
+
+    def execute(cmd, args, **kw):
+        if cmd == "pacman":
+            return fake(cmd, args, **kw)
+        return MagicMock(stdout=b"disabled\n", returncode=1)
+
+    with patch("dasik.lib.actions.config_saver_action.Command.execute",
+               side_effect=execute):
+        captured = _action(root, {}).import_state([]).get("config_saver")
+
+    assert sorted(captured["configs"]) == ["dotfiles", "games"]
+    assert len([a for _c, a in fake.calls if a[:1] == ["-Qo"]]) == 1

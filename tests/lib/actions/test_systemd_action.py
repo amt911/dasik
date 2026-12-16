@@ -92,7 +92,8 @@ def test_is_v3_true():
 
 def _action(cfg, actual):
     a = SystemdAction(cfg, _ctx("/"))
-    a.actual = lambda: set(actual)   # stub system reality
+    a.actual = lambda: set(actual)   # stub system reality (sync)
+    a._enabled_among = lambda units: set(units) & set(actual)   # ... (plan)
     return a
 
 

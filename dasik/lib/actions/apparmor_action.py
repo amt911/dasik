@@ -17,7 +17,7 @@ import os
 from typing import Any, Dict, List, Optional
 
 from .abstract_action import AbstractAction
-from ..command_worker.command_worker import Command
+from .pacman_owner import pacman_owners
 
 _PARSER_BIN = "/usr/bin/apparmor_parser"
 _AUDITD_BIN = "/usr/bin/auditd"
@@ -91,19 +91,9 @@ class ApparmorAction(AbstractAction):
                 return value.split(",")
         return []
 
-    def _pacman_owner(self, path: str) -> Optional[str]:
-        """`pacman -Qo <path>` package name, or None (unowned / probe failed)."""
-        try:
-            res = Command.execute("pacman", ["-Qo", path], target=self._target())
-        except Exception:      # nosec B110 - a failed probe just means "unknown"
-            return None
-        if getattr(res, "returncode", 1) != 0:
-            return None
-        out = getattr(res, "stdout", b"") or b""
-        if isinstance(out, bytes):
-            out = out.decode("utf-8", errors="replace")
-        marker = " is owned by "
-        return out.split(marker)[1].split()[0] if marker in out else None
+    def _pacman_owners(self, paths: List[str]) -> Dict[str, Optional[str]]:
+        """``{path: package}`` in one `pacman -Qo` (see :func:`pacman_owners`)."""
+        return pacman_owners(paths, self._target()) if paths else {}
 
     def _local_profiles(self) -> List[Dict[str, str]]:
         """Profiles under /etc/apparmor.d that no package owns.
@@ -119,11 +109,13 @@ class ApparmorAction(AbstractAction):
             names = sorted(os.listdir(directory))
         except OSError:
             return profiles
-        for name in names:
+        files = [name for name in names
+                 if os.path.isfile(os.path.join(directory, name))
+                 and not os.path.islink(os.path.join(directory, name))]
+        owners = self._pacman_owners([f"{_PROFILE_DIR}/{name}" for name in files])
+        for name in files:
             full = os.path.join(directory, name)
-            if not os.path.isfile(full) or os.path.islink(full):
-                continue
-            if self._pacman_owner(f"{_PROFILE_DIR}/{name}"):
+            if owners.get(f"{_PROFILE_DIR}/{name}"):
                 continue
             try:
                 with open(full, "r", encoding="utf-8") as f:

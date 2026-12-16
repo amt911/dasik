@@ -25,6 +25,7 @@ def _action(enable=(), disable=(), enabled_on_system=()):
         context=SimpleNamespace(target=object()),
     )
     a.actual = lambda: set(enabled_on_system)
+    a._enabled_among = lambda units: set(units) & set(enabled_on_system)
     return a
 
 

@@ -132,13 +132,22 @@ def pacman_double(
         if flag == "-Sp":
             wanted = rest[-1] if rest else ""
             return _result("", 0 if wanted in set(provided) else 1)
-        if flag in ("-Qo", "-Qqo"):
+        if flag == "-Qo":
+            # One path or several, as measured (pacman 7.1, 2026-12-16): an
+            # owner line on stdout per owned path, an error line on stderr per
+            # unowned one, and an exit code that counts the errors. A lone
+            # unowned path gets its error line too: without it a batch of one
+            # reads as unparseable and takes the per-path fallback.
+            out = [f"{p} is owned by {owners[p]} 1.0-1" for p in rest if p in owners]
+            err = [f"error: No package owns {p}" for p in rest if p not in owners]
+            return MagicMock(stdout=_lines(out).encode(), stderr=_lines(err).encode(),
+                             returncode=len(err))
+        if flag == "-Qqo":
             path = rest[-1] if rest else ""
             owner = owners.get(path)
             if owner is None:
                 return _result("", 1)
-            return _result(owner if flag == "-Qqo"
-                           else f"{path} is owned by {owner} 1.0-1\n")
+            return _result(owner)
         if flag == "-Q":
             pkg = rest[-1] if rest else ""
             return _result("", 0 if pkg in set(installed) else 1)

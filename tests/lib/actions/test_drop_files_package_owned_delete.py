@@ -9,7 +9,7 @@ package ships; dropping the block should undo the override, not remove the path.
 After the strip `pacman -Qkk pam` reports it missing, and it reappears with
 package content on the next upgrade — a change nobody planned.
 
-DropFilesAction already knows about package ownership (`_pacman_owner`) and uses
+DropFilesAction already knows about package ownership (`_pacman_owners`) and uses
 it to refuse to CAPTURE such files. The delete path never consulted it: dasik
 would not own one on the way back, but removed one on the way out.
 """
@@ -49,7 +49,7 @@ def _machine(tmp_path):
 
 def _action(tmp_path, config, owners):
     action = DropFilesAction(config, ActionContext(target=Target(root=str(tmp_path))))
-    action._pacman_owner = lambda path: owners.get(path)   # type: ignore[assignment]
+    action._pacman_owners = lambda paths: {p: owners.get(p) for p in paths}  # type: ignore[assignment]
     return action
 
 

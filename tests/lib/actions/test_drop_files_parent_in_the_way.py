@@ -36,7 +36,7 @@ def _quiet(monkeypatch):
 def _action(tmp_path):
     action = DropFilesAction({"sysctl_d": [{"name": "99-dasik.conf", "content": "x\n"}]},
                              ActionContext(target=Target(root=str(tmp_path))))
-    action._pacman_owner = lambda path: None      # type: ignore[assignment]
+    action._pacman_owners = lambda paths: dict.fromkeys(paths)  # type: ignore[assignment]
     return action
 
 

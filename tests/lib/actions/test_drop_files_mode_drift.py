@@ -50,7 +50,7 @@ def _action(tmp_path, declared_mode="0600"):
         entry["mode"] = declared_mode
     action = DropFilesAction({"files": [entry]},
                              ActionContext(target=Target(root=str(tmp_path))))
-    action._pacman_owner = lambda path: None      # type: ignore[assignment]
+    action._pacman_owners = lambda paths: dict.fromkeys(paths)  # type: ignore[assignment]
     return action
 
 

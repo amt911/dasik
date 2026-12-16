@@ -200,15 +200,61 @@ def _parse_codex_toml(text: str) -> Tuple[Set[str], Dict[str, str]]:
     return plugins, markets
 
 
-def codex_state(home: str) -> Tuple[Set[str], Dict[str, str]]:
-    """(installed ``plugin@marketplace`` ids, ``{marketplace: source}``)."""
+def _codex_toml_text(home: str) -> str:
+    """``~/.codex/config.toml``, or "" when it cannot be read."""
     try:
         with open(os.path.join(home, ".codex/config.toml"), "r",
                   encoding="utf-8") as handle:
-            text = handle.read()
+            return handle.read()
     except (OSError, UnicodeDecodeError):
-        return set(), {}
-    return _parse_codex_toml(text)
+        return ""
+
+
+def codex_state(home: str) -> Tuple[Set[str], Dict[str, str]]:
+    """(installed ``plugin@marketplace`` ids, ``{marketplace: source}``)."""
+    return _parse_codex_toml(_codex_toml_text(home))
+
+
+def _codex_disabled(home: str) -> Set[str]:
+    """Ids ``config.toml`` turns off with ``enabled = false``."""
+    plugins = load_toml(_codex_toml_text(home)).get("plugins") or {}
+    return {key for key, value in plugins.items()
+            if isinstance(value, dict) and value.get("enabled", True) is False}
+
+
+_CODEX_PLUGIN_CACHE = ".codex/plugins/cache"
+_CODEX_REMOTE_MARKER = ".codex-remote-plugin-install.json"
+
+
+def codex_remote_installs(home: str) -> Set[str]:
+    """``plugin@marketplace`` ids codex installed from a REMOTE catalog.
+
+    A remote-catalog install is account-side and never reaches
+    ``config.toml``; what codex does leave on disk is its own marker,
+    ``plugins/cache/<marketplace>/<plugin>/.codex-remote-plugin-install.json``
+    (one per plugin `codex plugin list` called installed, measured on the
+    torre, 2026-12-16). Reading it replaces a `codex plugin list` that costs
+    0.8 s with codex's catalog cache fresh and 137-154 s without. A plugin cache
+    with no marker is a registered marketplace's copy, which the registry
+    already speaks for. A plugin ``config.toml`` turns off with
+    ``enabled = false`` keeps its marker, and is not counted: codex's own
+    switch wins, as `codex plugin list` ("installed, disabled") let it.
+    """
+    root = os.path.join(home, _CODEX_PLUGIN_CACHE)
+    found: Set[str] = set()
+    try:
+        markets = sorted(os.listdir(root))
+    except OSError:
+        return found
+    for market in markets:
+        try:
+            plugins = sorted(os.listdir(os.path.join(root, market)))
+        except OSError:
+            continue
+        for plugin in plugins:
+            if os.path.isfile(os.path.join(root, market, plugin, _CODEX_REMOTE_MARKER)):
+                found.add(f"{plugin}@{market}")
+    return found - _codex_disabled(home) if found else found
 
 
 def _skill_dirs(path: str):

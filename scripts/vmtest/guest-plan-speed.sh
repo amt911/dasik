@@ -124,6 +124,12 @@ cat > /usr/local/bin/codex <<'SH'
 echo "$*" >> /tmp/codex-calls.log
 case "$*" in
   "plugin marketplace list") echo "No plugin marketplaces in scope." ;;
+  "plugin add "*)
+    # what a real remote-catalog install leaves on disk: codex's marker
+    p=${3%@*}; m=${3#*@}
+    mkdir -p "$HOME/.codex/plugins/cache/$m/$p"
+    echo '{"schema_version": 1}' > "$HOME/.codex/plugins/cache/$m/$p/.codex-remote-plugin-install.json" ;;
+  "plugin remove "*) : ;;  # the worst case: a codex that leaves its marker behind
   "plugin list") printf 'Marketplace `openai-curated-remote`\nRemote catalog\n\nPLUGIN  STATUS  VERSION\nsuperpowers@openai-curated-remote   not installed       7.1.0\n' ;;
   *) echo "codex-cli 0.0.0-shim" ;;
 esac
@@ -156,6 +162,21 @@ cat "$W/G2.txt"; cat /tmp/codex-calls.log
 test "$(grep -cx 'plugin list' /tmp/codex-calls.log)" -eq 1; rc PS-G-NO-MARKER-ONE-CLI
 test "$(grep -cx 'plugin marketplace list' /tmp/codex-calls.log)" -le 1; rc PS-G-ONE-MARKETPLACE-LIST
 has "$W/G2.txt" "create test:codex:plugin:superpowers@openai-curated-remote"; rc PS-G-NO-MARKER-PLANNED
+
+echo "PS-H: apply installs, plan goes silent, dropping it removes the marker too"
+NEW apply "$W/codex.json" --target / --yes --no-log > "$W/H1.txt" 2>&1; rc PS-H-APPLY-ADD
+tail -8 "$W/H1.txt"
+test -f "$MARK/.codex-remote-plugin-install.json"; rc PS-H-MARKER-WRITTEN
+NEW plan "$W/codex.json" --target / --no-log > "$W/H2.txt" 2>&1
+has "$W/H2.txt" "No changes"; rc PS-H-SILENT
+: > /tmp/codex-calls.log
+NEW apply "$W/cfg.json" --target / --yes --no-log > "$W/H3.txt" 2>&1; rc PS-H-APPLY-REMOVE
+tail -8 "$W/H3.txt"; cat /tmp/codex-calls.log
+grep -qx "plugin remove superpowers@openai-curated-remote" /tmp/codex-calls.log; rc PS-H-REMOVE-RAN
+test ! -e "$MARK/.codex-remote-plugin-install.json"; rc PS-H-MARKER-GONE
+test -d "$MARK"; rc PS-H-FOLDER-KEPT
+NEW plan "$W/codex.json" --target / --no-log > "$W/H4.txt" 2>&1
+has "$W/H4.txt" "create test:codex:plugin:superpowers@openai-curated-remote"; rc PS-H-REDECLARE-PLANNED
 rm -f /usr/local/bin/codex
 
 echo "PS-DONE rc=$FAILS"

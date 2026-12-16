@@ -255,8 +255,9 @@ def test_removing_a_codex_plugin_passes_the_full_selector(tmp_path):
         execute.return_value = MagicMock(returncode=0, stdout="", stderr="")
         action.apply(action.plan(
             managed=["andres:codex:plugin:superpowers@openai-curated"]))
-    assert _scripts(execute) == ['codex plugin remove "$1"']
-    assert _argvs(execute)[0][6:] == ["superpowers@openai-curated"]
+    (script,) = _scripts(execute)
+    assert script.startswith('codex plugin remove "$1" && ')
+    assert _argvs(execute)[0][6] == "superpowers@openai-curated"
 
 
 # --- the `tool` method ----------------------------------------------------- #

@@ -833,7 +833,16 @@ class AiSkillsAction(AbstractAction):
                 # The full selector, not the bare name: `codex plugin remove`
                 # takes PLUGIN@MARKETPLACE and is ambiguous without it when two
                 # marketplaces carry the same plugin.
-                return [('codex plugin remove "$1"', (plugin_id,))]
+                #
+                # Then codex's remote-install marker: plan reads it in place of
+                # `codex plugin list`, so one left behind would answer
+                # "installed" for ever and a re-declaration would plan nothing.
+                # The marker file only, never the folder around it, and only
+                # once the removal succeeded.
+                return [('codex plugin remove "$1" && rm -f "$HOME/'
+                         '.codex/plugins/cache/$2/$3/'
+                         '.codex-remote-plugin-install.json"',
+                         (plugin_id, spec["marketplace"], spec["plugin"]))]
             return [('codex plugin add "$1"', (plugin_id,))]
         if change.op is Op.DELETE:
             return self._removal_for_skill(spec)

@@ -86,3 +86,12 @@ def test_nothing_declared_asks_systemd_nothing(monkeypatch):
                            {"old.service": "enabled"}, managed=["old.service"])
     assert changes == [(Op.DISABLE, "old.service")]
     assert calls == []
+
+
+def test_an_enabled_forced_off_template_instance_is_disabled(monkeypatch):
+    """`list-unit-files` never shows a template instance, so `main` could not see
+    an enabled getty@tty2.service it was told to keep off: no DISABLE, ever.
+    `is-enabled` answers for instances, and the forced removal now fires."""
+    changes, _calls = _plan(monkeypatch, {"disable_units": ["getty@tty2.service"]},
+                            {"getty@tty2.service": "enabled"})
+    assert changes == [(Op.DISABLE, "getty@tty2.service")]

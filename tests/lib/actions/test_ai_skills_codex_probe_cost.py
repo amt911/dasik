@@ -156,3 +156,37 @@ def test_the_reader_names_every_marked_remote_install(tmp_path):
 
 def test_the_reader_answers_nothing_without_a_cache(tmp_path):
     assert codex_remote_installs(str(tmp_path)) == set()
+
+
+def test_a_remote_plugin_the_registry_disables_is_not_explained_by_its_marker(tmp_path):
+    """`enabled = false` is codex's own word that the plugin is off: the marker
+    stays on disk, and the registry wins."""
+    root = _machine(tmp_path,
+                    registry='[plugins."gmail@openai-curated-remote"]\nenabled = false\n',
+                    markers=["superpowers@openai-curated-remote",
+                             "gmail@openai-curated-remote"])
+    assert codex_remote_installs(str(root / "home/andres")) == {
+        "superpowers@openai-curated-remote"}
+
+
+def test_removing_a_codex_plugin_takes_codex_s_marker_with_it(tmp_path, monkeypatch):
+    """dasik's own removal must leave nothing that reads as installed: a marker
+    surviving `codex plugin remove` would make a later re-declaration plan
+    nothing, for ever. The marker only, never the folder around it."""
+    ran = []
+
+    def fake(binary, args, **kwargs):
+        ran.append(" ".join(str(a) for a in args))
+        return MagicMock(returncode=0, stdout=b"", stderr=b"")
+
+    monkeypatch.setattr("dasik.lib.actions.ai_skills_action.Command.execute",
+                        staticmethod(fake))
+    root = _machine(tmp_path, markers=["superpowers@openai-curated-remote"])
+    action = _action(root, [])
+    action.apply(action.plan(managed=[_REMOTE_ID]))
+    removal = [r for r in ran if "codex plugin remove" in r]
+    assert len(removal) == 1
+    assert ('rm -f "$HOME/.codex/plugins/cache/$2/$3/'
+            '.codex-remote-plugin-install.json"') in removal[0]
+    assert removal[0].endswith(
+        "superpowers@openai-curated-remote openai-curated-remote superpowers")

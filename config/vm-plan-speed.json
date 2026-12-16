@@ -1,0 +1,102 @@
+{
+  "metadata": {
+    "note": "Plan-speed refactor (branch perf/plan-speed): the guest runs the plan of `main` (git archive inside the guest) and the plan of this tree on the SAME machine state and diffs them, in both directions (drift added, blocks dropped), plus plan -> apply -> plan, sync -> check -> plan, generations/rollback, and the codex marker fast path through the real `su`. Drive with scripts/vmtest/guest-plan-speed.sh.",
+    "why_these_entries": "/etc/issue is owned by `filesystem`, so overriding it exercises the batched pacman -Qo shadow warning and, once dropped, the keep-it note; /etc/modprobe.d/dasik-speed.conf is dasik's own file. getty@tty2.service is a template instance (the listing misses those); remote-fs.target is the forced-off unit. htop is a declared package the script removes to get an INSTALL with its metadata conflict probe."
+  },
+  "disks": {
+    "disks": [
+      {
+        "device": "/dev/vda",
+        "partition_table": "gpt",
+        "wipe_disk": false,
+        "partitions": [
+          {
+            "label": "ESP",
+            "size": "512MiB",
+            "filesystem": "fat32",
+            "partition_type": "esp",
+            "mountpoint": "/boot",
+            "format": true
+          },
+          {
+            "label": "ROOT",
+            "size": "rest",
+            "filesystem": "ext4",
+            "partition_type": "linux",
+            "mountpoint": "/",
+            "format": true
+          }
+        ]
+      }
+    ]
+  },
+  "enable_microcode": false,
+  "packages": [
+    "base",
+    "linux",
+    "linux-firmware",
+    "sudo",
+    "python",
+    "python-pydantic",
+    "python-colorama",
+    "git",
+    "htop"
+  ],
+  "bootloader": "sd-boot",
+  "hostname": "dasik-planspeed",
+  "kernel_cmdline": [
+    "console=ttyS0,115200"
+  ],
+  "timezone": {
+    "region": "Europe",
+    "city": "Madrid"
+  },
+  "locales": {
+    "selected_locales": [
+      "en_US.UTF-8 UTF-8"
+    ],
+    "desired_locale": "en_US.UTF-8",
+    "desired_tty_layout": "us"
+  },
+  "network": {
+    "type": "systemd-networkd"
+  },
+  "pacman": {
+    "options": {
+      "Color": true
+    }
+  },
+  "systemd": {
+    "enable_units": [
+      "systemd-timesyncd.service",
+      "fstrim.timer",
+      "getty@tty2.service"
+    ],
+    "disable_units": [
+      "remote-fs.target"
+    ]
+  },
+  "users": [
+    {
+      "username": "test",
+      "hashed_password": "$6$dasikvmtest$pfoSKqgh8yWKbmkwBpNuvQuJ4/kLeJmwCPCezBolW4pKbtJbtvMGQCM5f7W/hkbF/FmtCMZMYr/NLwDO4OJm7.",
+      "groups": [
+        "wheel"
+      ]
+    }
+  ],
+  "files": [
+    {
+      "path": "/etc/systemd/system/serial-getty@ttyS0.service.d/autologin.conf",
+      "content": "[Service]\nExecStart=\nExecStart=-/sbin/agetty --autologin root --noclear --keep-baud 115200,38400,9600 %I $TERM\n"
+    },
+    {
+      "path": "/etc/modprobe.d/dasik-speed.conf",
+      "content": "# dasik plan-speed guest\noptions loop max_loop=8\n"
+    },
+    {
+      "path": "/etc/issue",
+      "content": "dasik plan-speed guest \\r (\\l)\n\n"
+    }
+  ]
+}

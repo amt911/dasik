@@ -33,7 +33,7 @@ from .ai_skills_state import (AGENT_SKILL_DIRS, CANONICAL_SKILL_DIR,
                               antigravity_plugins,
                               carries_skill, claude_plugin_commit,
                               claude_plugin_version,
-                              claude_state, codex_state,
+                              claude_state, codex_remote_installs, codex_state,
                               installed_agents, skill_folder_hash,
                               skills_state)
 from .config_access import field as _field
@@ -106,10 +106,11 @@ class AiSkillsAction(AbstractAction):
         block = cfg.get("ai_skills") or {}
         self._block: Any = block
         self._config_users: List[Any] = cfg.get("users") or []
-        # One probe per user, per action: `_scan` runs for plan, apply and
-        # sync, and the answer cannot change inside one of them.
-        self._unusable_cache: Dict[str, set] = {}
-        self._installed_cache: Dict[str, set] = {}
+        # `(user, script) -> result` of the codex listings asked during ONE
+        # scan: the scan and the plan's warnings ask the same two questions,
+        # and `codex plugin list` alone can take minutes. Emptied when the next
+        # scan starts, so a plan after an apply (`verify`) asks again.
+        self._codex_runs: Dict[Tuple[str, str], Any] = {}
         # Items whose installer failed under `warn-and-continue`. Excluded from
         # managed_keys so the manifest never claims dasik installed something it
         # could not — the next plan then asks for it again.
@@ -259,6 +260,7 @@ class AiSkillsAction(AbstractAction):
         """
         items: set = set()
         markets: Dict[str, str] = {}
+        self._codex_runs = {}
         homes = self._passwd()
         for user in self._users():
             home = self._abs(self._home_of(user, homes))
@@ -273,14 +275,21 @@ class AiSkillsAction(AbstractAction):
                 # is nothing the cache could have lost.
                 unusable = (self._codex_unusable_marketplaces(user)
                             if agent == "codex" and sources else set())
-                if agent == "codex" and self._declares_codex_plugin(user):
+                if agent == "codex":
                     # Codex does NOT write a remote-catalog install into
                     # config.toml — that state is account-side. Measured on a
                     # real machine: seven plugins `installed, enabled`, one in
                     # the registry. Reading the file alone makes apply install
                     # the plugin and the next plan ask for it again, for ever.
-                    for plugin_id in self._codex_installed_plugins(user):
+                    # Codex's own install marker answers first; the CLI, which
+                    # can take minutes, only for what nothing on disk explains.
+                    remote = codex_remote_installs(home)
+                    for plugin_id in remote:
                         items.add(self._item(user, agent, "plugin", plugin_id))
+                    if self._unexplained_codex_plugins(user, plugins | remote,
+                                                       sources):
+                        for plugin_id in self._codex_installed_plugins(user):
+                            items.add(self._item(user, agent, "plugin", plugin_id))
                 for market_name, source in sources.items():
                     if market_name in unusable:
                         # Registered and unusable: codex's own cache for it is
@@ -519,13 +528,8 @@ class AiSkillsAction(AbstractAction):
         None means the question could not be asked, which is deliberately
         different from the empty set: only the latter is evidence.
         """
-        try:
-            result = Command.execute(
-                "su", self._su_argv(user, self._MARKETPLACE_PROBE),
-                target=self._target(), check=False)
-        except Exception:      # nosec B110 - an unusable probe answers nothing
-            return None
-        if getattr(result, "returncode", 1) != 0:
+        result = self._codex_run(user, self._MARKETPLACE_PROBE)
+        if result is None or getattr(result, "returncode", 1) != 0:
             return None
         out = getattr(result, "stdout", b"") or b""
         if isinstance(out, bytes):
@@ -555,9 +559,6 @@ class AiSkillsAction(AbstractAction):
         nothing, so the registry stays the evidence — inventing "missing" from
         silence would re-add every marketplace on every run.
         """
-        cached = self._unusable_cache.get(user)
-        if cached is not None:
-            return cached
         out = self._codex_probe(user, self._MARKETPLACE_PROBE,
                                 accept_failure=True)
         names: set = set()
@@ -566,7 +567,6 @@ class AiSkillsAction(AbstractAction):
                 match = self._UNUSABLE_LINE.match(line.strip())
                 if match:
                     names.add(match.group(1))
-        self._unusable_cache[user] = names
         return names
 
     # `superpowers@openai-curated-remote  installed, enabled  6.4.1  ...` —
@@ -575,14 +575,26 @@ class AiSkillsAction(AbstractAction):
     _PLUGIN_ROW = re.compile(
         r"^(\S+@\S+)\s{2,}(installed, enabled|installed, disabled|not installed)")
 
-    def _declares_codex_plugin(self, user: str) -> bool:
-        """Does this user declare any codex plugin at all?
+    def _unexplained_codex_plugins(self, user: str, known: set,
+                                   registered: Dict[str, str]) -> bool:
+        """Does *user* declare a remote-catalog codex plugin nothing on disk
+        accounts for?
 
-        The probe costs a process and reaches the network, so a config with no
-        codex plugin in it must not pay for one.
+        Only then is `codex plugin list` worth asking: it reaches the network
+        and, with codex's catalog cache stale, takes minutes (137-154 s on the
+        torre, 2026-12-16). A plugin of a REGISTERED marketplace never needs it
+        — for those, codex's own idea of installed is the registry (*known*
+        already holds it); a remote one is explained by codex's install marker.
+        A config with no codex plugin pays for nothing.
         """
-        prefix = f"{user}:codex:plugin:"
-        return any(item.startswith(prefix) for item in self._desired())
+        for spec in self._desired().values():
+            if (spec.get("kind") != "plugin" or spec.get("agent") != "codex"
+                    or spec.get("user") != user
+                    or spec.get("marketplace") in registered):
+                continue
+            if f"{spec['plugin']}@{spec['marketplace']}" not in known:
+                return True
+        return False
 
     def _codex_installed_plugins(self, user: str) -> set:
         """`plugin@marketplace` ids codex reports as installed AND enabled.
@@ -590,16 +602,12 @@ class AiSkillsAction(AbstractAction):
         Empty when the probe cannot run: the registry is then the only evidence
         there is, and it is read anyway.
         """
-        cached = self._installed_cache.get(user)
-        if cached is not None:
-            return cached
         out = self._codex_probe(user, self._PLUGIN_PROBE)
         names: set = set()
         for line in (out or "").splitlines():
             match = self._PLUGIN_ROW.match(line.strip())
             if match and match.group(2) == "installed, enabled":
                 names.add(match.group(1))
-        self._installed_cache[user] = names
         return names
 
     # `Marketplace `openai-curated-remote`` — the heading `codex plugin list`
@@ -631,11 +639,8 @@ class AiSkillsAction(AbstractAction):
         report on stderr, so reading stdout alone sees an empty answer and
         concludes nothing is wrong (measured in a guest).
         """
-        try:
-            result = Command.execute(
-                "su", self._su_argv(user, script),
-                target=self._target(), check=False)
-        except Exception:      # nosec B110 - an unusable probe answers nothing
+        result = self._codex_run(user, script)
+        if result is None:
             return None
         if getattr(result, "returncode", 1) != 0 and not accept_failure:
             return None
@@ -648,6 +653,18 @@ class AiSkillsAction(AbstractAction):
             if raw:
                 parts.append(raw)
         return "\n".join(parts)
+
+    def _codex_run(self, user: str, script: str) -> Any:
+        """*script* run as *user* — once per scan — or None when it could not run."""
+        key = (user, script)
+        if key not in self._codex_runs:
+            try:
+                self._codex_runs[key] = Command.execute(
+                    "su", self._su_argv(user, script),
+                    target=self._target(), check=False)
+            except Exception:  # nosec B110 - an unusable probe answers nothing
+                self._codex_runs[key] = None
+        return self._codex_runs[key]
 
     # -- upgrade ------------------------------------------------------------ #
 

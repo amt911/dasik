@@ -211,6 +211,39 @@ def codex_state(home: str) -> Tuple[Set[str], Dict[str, str]]:
     return _parse_codex_toml(text)
 
 
+_CODEX_PLUGIN_CACHE = ".codex/plugins/cache"
+_CODEX_REMOTE_MARKER = ".codex-remote-plugin-install.json"
+
+
+def codex_remote_installs(home: str) -> Set[str]:
+    """``plugin@marketplace`` ids codex installed from a REMOTE catalog.
+
+    A remote-catalog install is account-side and never reaches
+    ``config.toml``; what codex does leave on disk is its own marker,
+    ``plugins/cache/<marketplace>/<plugin>/.codex-remote-plugin-install.json``
+    (one per plugin `codex plugin list` called installed, measured on the
+    torre, 2026-12-16). Reading it replaces a `codex plugin list` that costs
+    0.8 s with codex's catalog cache fresh and 137-154 s without. A plugin cache
+    with no marker is a registered marketplace's copy, which the registry
+    already speaks for.
+    """
+    root = os.path.join(home, _CODEX_PLUGIN_CACHE)
+    found: Set[str] = set()
+    try:
+        markets = sorted(os.listdir(root))
+    except OSError:
+        return found
+    for market in markets:
+        try:
+            plugins = sorted(os.listdir(os.path.join(root, market)))
+        except OSError:
+            continue
+        for plugin in plugins:
+            if os.path.isfile(os.path.join(root, market, plugin, _CODEX_REMOTE_MARKER)):
+                found.add(f"{plugin}@{market}")
+    return found
+
+
 def _skill_dirs(path: str):
     """``(name, full path)`` for every entry of a skills directory."""
     try:
